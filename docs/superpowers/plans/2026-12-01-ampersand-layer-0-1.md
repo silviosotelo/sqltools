@@ -47,7 +47,7 @@ C:\Users\sotelos\ampersand\
       src\lib.rs                re-exports; init_client
       src\error.rs              DbError, code parsing, help URL
       src\client.rs             Instant Client discovery and init
-      src\connection.rs         Connection, QueryHandle, QueryOptions
+      src\connection.rs         Connection, QueryOptions, stream()
       src\value.rs              Column, Value, Batch
     ampersand-sql\
       src\lib.rs
@@ -129,7 +129,8 @@ git commit -m "chore: workspace skeleton for Ampersand"
   - `ampersand_oracle::DbError { code: Option<i32>, message: String, help: Option<String> }` with `DbError::from_oci(&oracle::Error) -> DbError` and `impl std::error::Error`.
   - `ampersand_oracle::init_client(path: Option<&std::path::Path>) -> Result<(), DbError>`.
   - `ampersand_oracle::ConnectSpec { user: String, password: String, target: String, sysdba: bool, prefetch: u32 }`.
-  - `ampersand_oracle::Connection::open(&ConnectSpec) -> Result<Connection, DbError>`, `.query(&self, sql: &str, opts: QueryOptions) -> Result<QueryHandle, DbError>`, `.execute(&self, sql: &str) -> Result<u64, DbError>`, `.break_execution(&self) -> Result<(), DbError>`.
+  - `ampersand_oracle::Connection::open(&ConnectSpec) -> Result<Connection, DbError>`, `.execute(&self, sql: &str) -> Result<u64, DbError>`, `.stream(&self, sql: &str, opts: QueryOptions, on_columns: &mut dyn FnMut(Vec<Column>), on_rows: &mut dyn FnMut(Vec<Vec<Value>>)) -> Result<u64, DbError>`, `.break_execution(&self) -> Result<(), DbError>`.
+  - `Column` and `Value` come from Task 4; Task 4 runs before this task (ruling: the value model is pure and makes the streaming signature expressible).
   - `QueryOptions { prefetch: u32, max_rows: u64 }` with `Default`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -226,8 +227,7 @@ git commit -m "feat(sql): PL/SQL-aware statement splitter"
 - Produces:
   - `Column { name: String, type_name: String, nullable: bool }`.
   - `Value { Null, Text(String), Number(String), Timestamp(String), Raw(Vec<u8>) }` with `Value::display(&self) -> &str` (`""` for `Null`, `<BLOB n>` for `Raw`).
-  - `Batch { columns: Vec<Column>, rows: Vec<Vec<Value>> }`.
-  - `QueryHandle::columns(&self) -> &[Column]` and `QueryHandle::next_batch(&mut self, max: usize) -> Result<Batch, DbError>`.
+  - `pub fn column_from_info(info: &oracle::ColumnInfo) -> Column` and `pub fn value_from_row(row: &oracle::Row, index: usize) -> Value` — the mapping `Connection::stream` uses.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -268,22 +268,21 @@ git commit -m "feat(oracle): typed result model"
 
 **Interfaces:**
 - Produces:
-  - `pub trait Engine: Send + Sync { fn query(&self, sql: &str) -> Result<Box<dyn RowSource>, DbError>; fn cancel(&self); }`
-  - `pub trait RowSource { fn columns(&self) -> &[Column]; fn next_batch(&mut self, max: usize) -> Result<Batch, DbError>; }`
+  - `pub trait Engine: Send + Sync { fn stream(&self, sql: &str, on_columns: &mut dyn FnMut(Vec<Column>), on_rows: &mut dyn FnMut(Vec<Vec<Value>>)) -> Result<u64, DbError>; fn cancel(&self); }`
   - `Request { Execute(String), Cancel, Commit, Rollback, Close }`.
-  - `Event { Columns(Vec<Column>), Batch(Batch), Output(Vec<String>), Finished { rows: u64, elapsed: std::time::Duration }, Error(DbError) }`.
+  - `Event { Columns(Vec<Column>), Rows(Vec<Vec<Value>>), Output(Vec<String>), Finished { rows: u64, elapsed: std::time::Duration }, Error(DbError) }`.
   - `SessionActor::spawn(engine: std::sync::Arc<dyn Engine>, events: std::sync::mpsc::Sender<Event>, repaint: Box<dyn Fn() + Send + Sync>) -> ActorHandle`.
   - `ActorHandle { pub fn send(&self, request: Request); pub fn cancel(&self); }` — `send` queues, `cancel` calls the engine directly from the caller's thread, because a long `next_batch` is not reading the queue.
-  - `QueryHandle` implements `RowSource` (Task 6).
+  - `Engine::stream` is a callback, not a pull handle: `oracle::ResultSet` borrows the connection, and owning it would need a self-referential crate.
 
 - [ ] **Step 1: Write the failing tests**
 
 With `FakeEngine`:
-- `execute_streams_columns_then_batches_then_finished` — 2 batches of 1 row → events in that order.
+- `execute_streams_columns_then_rows_then_finished` — columns, then two row batches, then `Finished`.
 - `an_error_is_reported_and_the_actor_stays_alive` — first query errors, second succeeds.
 - `cancel_while_idle_does_nothing_and_does_not_block` — send `Cancel` twice, then `Execute`; the execution completes.
-- `cancel_during_a_batch_reaches_the_engine` — the fake sets a flag in `cancel()`; call `handle.cancel()` while `next_batch` sleeps 50 ms; the flag is set and `Finished` still arrives.
-- `a_lost_connection_ends_the_actor` — the fake returns an error on the second `next_batch`; an `Error` event arrives and the handle's channel reports closed after `Close`.
+- `cancel_during_a_batch_reaches_the_engine` — the fake sets a flag in `cancel()`; call `handle.cancel()` while the fake sleeps 50 ms between rows; the flag is set and `Finished` still arrives.
+- `a_lost_connection_ends_the_actor` — the fake returns an error after the first row batch; an `Error` event arrives and the handle's channel reports closed after `Close`.
 
 - [ ] **Step 2: Run them and verify they fail**
 
@@ -317,7 +316,7 @@ git commit -m "feat(oracle): session actor with cancellation"
 - Test: `crates\ampersand-flow\tests\flow.rs` (`#[ignore]`)
 
 **Interfaces:**
-- Consumes: `Connection`, `QueryHandle`, `Engine`, `SessionActor`.
+- Consumes: `Connection`, `Column`, `Value`, `Engine`, `SessionActor`.
 - Produces: `ampersand_oracle::OciEngine::open(&ConnectSpec) -> Result<OciEngine, DbError>` implementing `Engine`; `ampersand-flow` exits 0 only if every scenario passes.
 
 - [ ] **Step 1: Write the failing integration test**
@@ -331,7 +330,7 @@ Expected: FAIL, `OciEngine` does not exist.
 
 - [ ] **Step 3: Implement `OciEngine` and the flow main**
 
-`OciEngine` holds the `Connection`; `query` returns a `Box<dyn RowSource>` wrapping `QueryHandle`; `cancel` calls `break_execution()`. The flow binary prints `PASS <scenario>` or `FAIL <scenario>: <error>` and sets the exit code.
+`OciEngine` holds the `Connection`; `stream` forwards the two callbacks to `Connection::stream`; `cancel` calls `break_execution()`. The flow binary prints `PASS <scenario>` or `FAIL <scenario>: <error>` and sets the exit code.
 
 - [ ] **Step 4: Run it against Oracle**
 
@@ -494,7 +493,8 @@ git commit -m "feat(app): SQL window with read-only grid"
 - Produces:
   - `ampersand_sql::sqlplus::SqlPlus { SetServerOutput(bool), Define { name: String, value: String }, Repeat, Run(String) }` and `parse(line: &str) -> SqlPlus`.
   - `Connection::set_server_output(&self, on: bool) -> Result<(), DbError>` and `Connection::output_lines(&self, max: usize) -> Result<Vec<String>, DbError>`.
-  - `CommandWindow { log: Vec<String>, input: String, last: String, defines: std::collections::BTreeMap<String, String> }` with `ui(&mut self, ui: &mut egui::Ui, doc: &mut DocumentState, session: &mut SessionLink)`.
+  - `pub trait QuerySink { fn execute(&mut self, sql: &str); fn cancel(&mut self); }` in `views/mod.rs`.
+  - `CommandWindow { log: Vec<String>, input: String, last: String, defines: std::collections::BTreeMap<String, String> }` with `ui(&mut self, ui: &mut egui::Ui, doc: &mut DocumentState, sink: &mut dyn QuerySink)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -585,6 +585,7 @@ git commit -m "feat(app): command registry and palette"
   - `App::connect(config: &ConnectionConfig) -> Result<(), String>` spawns the actor and stores its handle by `id`.
   - `App::execute(sql: &str)` sends one `Request::Execute`; events update the active document's `ResultView`.
   - `App::cancel()` sends `Request::Cancel`.
+  - `SessionLink` implements `QuerySink`, so the Command Window runs statements through the same path as the SQL Window.
 
 - [ ] **Step 1: Write the failing tests**
 
