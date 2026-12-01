@@ -3,7 +3,7 @@
 - **Estado:** propuesto. Pendiente de revisión del dueño antes de escribir el plan de implementación.
 - **Fecha:** 2026-12-01
 - **Repo del proyecto nuevo:** todavía no existe. Este documento vive acá hasta que se cree.
-- **Nombre de trabajo:** `dbworkbench` (provisorio; el nombre final requiere búsqueda de marca).
+- **Nombre:** **Ampersand**. Repo privado `ampersand`; búsqueda de marca y dominio antes de publicar.
 
 ## 1. Objetivo y criterio de éxito
 
@@ -62,11 +62,11 @@ cascade/tile (ver §6).
 ### 5.1 Crates
 
 ```
-dbworkbench-app      shell egui, vistas, comandos, atajos, layout, i18n
-dbworkbench-oracle   conexión, sesión, ejecución, cancelación, DBMS_DEBUG, profiler
-dbworkbench-sql      léxico PL/SQL: corte de sentencias, contexto de completado, formato
-dbworkbench-meta     catálogo (ALL_*/USER_*), DDL, dependencias, compilación, errores
-dbworkbench-persist  conexiones, keyring, preferencias, historial, proyectos
+ampersand-app        shell egui, vistas, comandos, atajos, layout, i18n
+ampersand-oracle     conexión, sesión, ejecución, cancelación, DBMS_DEBUG, profiler
+ampersand-sql        léxico PL/SQL: corte de sentencias, contexto de completado, formato
+ampersand-meta       catálogo (ALL_*/USER_*), DDL, dependencias, compilación, errores
+ampersand-persist    conexiones, keyring, preferencias, historial, proyectos
 ```
 
 Reglas de dependencia: `app` depende de todos; los demás no dependen de `app` ni entre sí salvo
@@ -128,7 +128,7 @@ muestra el mensaje y, si hay `code`, el enlace. Los errores de compilación son 
 - **Comandos:** una tabla única `Command { id, label, shortcut, when, run }`. Menús, paleta (`Ctrl+Shift+P`)
   y atajos la consumen. `when` decide disponibilidad (conectado, hay documento, hay selección).
 - **Atajos:** por defecto los de PL/SQL Developer donde no choquen con Windows; reconfigurables.
-- **i18n:** UI en español, textos centralizados en un catálogo; el código y los identificadores en inglés.
+- **i18n:** UI en inglés, textos centralizados en un catálogo; el catálogo queda listo para agregar español sin tocar código.
 
 ## 7. Modelo de dominio
 
@@ -214,8 +214,8 @@ Nada se declara hecho sin observarlo. Por capa:
 
 | Decisión | Default hasta que se defina |
 |---|---|
-| Nombre y repo | `dbworkbench`, repo privado; búsqueda de marca antes de publicar |
+| Nombre y repo | **Ampersand**, repo privado `ampersand`; búsqueda de marca antes de publicar |
 | Distribución | instalador firmado + zip portable; sin auto-update en la v1 |
-| i18n | UI en español; catálogo preparado para inglés |
+| i18n | UI en inglés; catálogo preparado para español |
 | Importar preferencias INI de PL/SQL Developer | sí, sólo lectura, en la capa 7 |
 | Accesibilidad | navegación por teclado completa; sin certificación de lector de pantalla |
